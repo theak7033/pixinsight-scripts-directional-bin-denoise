@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+   ============================================================
+   PixInsight update-repository manifest — DirectionalBinDenoise
+   ============================================================
+   PixInsight reads this file to discover and install the script package.
+
+   HOW USERS ADD THE REPOSITORY (in PixInsight):
+     Resources > Updates > Manage Repositories > Add
+     URL: https://raw.githubusercontent.com/theak7033/pixinsight-scripts-directional-bin-denoise/main/repository/
+     (PixInsight then fetches  <URL>/updates.xri  — i.e. this file.)
+
+   TO RELEASE A NEW VERSION:
+     tools/build-package.sh <version>
+     That rebuilds the zip and writes fileName, sha1, releaseDate and the
+     title below. Then commit repository/ and push to main.
+
+   The <signature> block is a PLACEHOLDER, as in the reference repository
+   (awitwicki/PI-Scripts). PixInsight's docs say a repository should be
+   signed with a registered developer certificate; current builds install
+   script packages from it anyway. If a build refuses the unsigned manifest,
+   install through Script > Feature Scripts instead (see README).
+   ============================================================
+-->
+<xri version="1.0">
+   <description>
+      <p>DirectionalBinDenoise — denoises very noisy starless images of faint
+      filamentary objects by recursive adaptive binning, with a linear blur
+      along the local filament direction at every bin level.</p>
+   </description>
+
+   <platform os="all" arch="noarch" version="1.9.4:2.0.0">
+      <package fileName="DirectionalBinDenoise-0.4.0.zip"
+               sha1="a06306597f7ec5f542ebde59b2538a7089510534"
+               type="script"
+               releaseDate="20261220"
+               installPrefix=""
+               removeBeforeInstall="false">
+         <title>DirectionalBinDenoise 0.4.0</title>
+         <description>
+            <p>Installs Script &gt; Utilities &gt; DirectionalBinDenoise. For
+            starless images, mono or RGB. Each pixel keeps the finest bin level
+            that reaches the target S/N; where there is directed structure the
+            levels are blurred along the filaments, elsewhere plain binning is
+            used. The dialog has a preview panel: it opens on the whole image,
+            a dragged rectangle zooms into a region, and the region is denoised
+            again after every change of a setting. Mild starting settings are
+            measured from the selected image. Anonymous usage statistics are
+            sent after each run, silently (no image data, file names or
+            locations); untick the checkbox next to OK to switch them off.
+            Requires PixInsight 1.9.4 or newer.</p>
+         </description>
+      </package>
+   </platform>
+
+   <signature>
+      PLACEHOLDER_SIGNATURE__sign_with_your_PixInsight_developer_certificate
+   </signature>
+</xri>

@@ -4,7 +4,7 @@
 faint filamentary objects (supernova remnants, faint OIII shells) by recursive adaptive
 binning, with the bins stretched along the local filament direction.
 
-Status: **v0.3.0, not yet run inside PixInsight.** The math is plain JavaScript and was tested
+Status: **v0.4.0, not yet run inside PixInsight.** The math is plain JavaScript and was tested
 in Node on a real 6252×4176 OIII stack and by `tools/selftest.js`. The dialog, the preview
 panel and the image read/write calls follow the conventions of my other PixInsight 1.9.4 (V8)
 scripts, but they have not been tried in PixInsight yet.
@@ -44,6 +44,7 @@ The right half of the dialog is a preview panel.
 1. It opens on the **whole image**, stretched for display and not denoised.
 2. **Drag a rectangle** with the mouse to zoom into that region (still the original). Drag
    again inside it to zoom further; a **double-click** (or the **Whole image** button) goes back.
+   Hold the **right mouse button** to see the original for as long as it is held.
 3. Change any setting and the region is denoised again by itself half a second after the last
    change (*Update automatically*). **Denoise region** does the same on request.
 
@@ -87,6 +88,21 @@ the button repeats it). These are a starting point from simple rules, not an opt
 Options: create a new image (default) or replace the target, and output the structure mask to
 see where the linear blur was applied.
 
+## Usage statistics
+
+After each run the script can send one **anonymous** record so its author can see how it is
+used and what fails. It is **on by default**; untick *Send anonymous usage statistics* (next to
+*OK*) to switch it off — the choice is remembered. It works silently, without console messages.
+
+Sent: script and PixInsight version, operating system, a random installation id (made once,
+kept only in PixInsight's settings), colour or mono, image size in megapixels, the measured
+S/N of the brightest structure and the share of the frame with signal, the settings of the
+dialog, whether the automatic settings were kept, the number of previews, run time, and the
+error message if the run failed (with file paths removed).
+
+Never sent: image data, image or file names, paths, FITS keywords, object names, coordinates
+or site locations. Without a network nothing happens; the run is never affected.
+
 ## Input
 
 - A **starless** image. Stars are treated as structure and will be smeared.
@@ -95,8 +111,28 @@ see where the linear blur was applied.
 
 ## Install
 
-Needs PixInsight 1.9.4 or later. Copy `src/scripts/DirectionalBinDenoise/DirectionalBinDenoise.js`
-(a single file) anywhere, then in PixInsight:
+Needs PixInsight 1.9.4 or later.
+
+### A. By URL, from the update repository (easiest — no download)
+
+1. In PixInsight: **Resources → Updates → Manage Repositories**, click **Add**, and enter
+   ```
+   https://raw.githubusercontent.com/theak7033/pixinsight-scripts-directional-bin-denoise/main/repository/
+   ```
+   then **OK**.
+2. **Resources → Updates → Check for Updates**. *DirectionalBinDenoise* is listed; keep it
+   ticked and click **Apply**.
+3. Let PixInsight restart. The script is under **Script → Utilities → DirectionalBinDenoise**.
+
+New versions arrive the same way, through **Check for Updates**.
+
+The repository's manifest carries a placeholder signature, as many community repositories
+do; current PixInsight builds install it anyway. If yours refuses it, use way B.
+
+### B. From the file
+
+Copy `src/scripts/DirectionalBinDenoise/DirectionalBinDenoise.js` (a single file) anywhere,
+then in PixInsight:
 
 - *Script > Execute Script File…* and choose `DirectionalBinDenoise.js`, or
 - *Script > Feature Scripts… > Add* the folder; the script then appears as
@@ -105,12 +141,13 @@ Needs PixInsight 1.9.4 or later. Copy `src/scripts/DirectionalBinDenoise/Directi
 ## Test
 
 ```
-node tools/selftest.js
+tools/test.sh
 ```
 
 Runs the math block of the script on a synthetic image and checks that the settings behave as
-described and that a preview region equals the same region of a full run. It does not test the
-dialog or image I/O.
+described and that a preview region equals the same region of a full run. The smoke test runs the dialog flow and
+the usage statistics against fakes of the PixInsight API (it never posts to the real form).
+Neither replaces a run inside PixInsight.
 
 On a real test (a 1536×1536 cut of an OIII stack with synthetic noise added to a clean
 reference) the default settings reduced the error to about 0.19 of the noise sigma, against
@@ -123,6 +160,16 @@ quality.
 - The linear blur follows whatever direction the first pass sees. With a long length (6 and
   more) it can impose a combed look on diffuse areas between filaments.
 - It is a denoiser for pretty pictures, not for photometry: the windows adapt to the signal.
+
+## Release
+
+```
+tools/build-package.sh <version>
+```
+
+Runs the tests, zips `src/scripts` into `repository/` and writes the package name, sha1 and
+date into `repository/updates.xri`. Commit `repository/` and push to `main`: that is what the
+install URL serves.
 
 ## License
 

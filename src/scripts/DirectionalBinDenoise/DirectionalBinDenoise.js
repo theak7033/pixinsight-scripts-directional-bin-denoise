@@ -2,6 +2,8 @@
 #feature-id    DirectionalBinDenoise : Utilities > DirectionalBinDenoise
 #feature-info  Denoises very noisy starless images by recursive adaptive binning, with a linear blur along the local filament direction at every bin level. Has a preview on a selected region.
 
+#include <pjsr/ButtonCodes.jsh>
+#include <pjsr/DataType.jsh>
 #include <pjsr/StdButton.jsh>
 #include <pjsr/StdIcon.jsh>
 #include <pjsr/TextAlign.jsh>
@@ -10,7 +12,7 @@
 CoreApplication.ensureMinimumVersion( 1, 9, 4 );
 
 #define TITLE   "DirectionalBinDenoise"
-#define VERSION "0.3.0"
+#define VERSION "0.4.0"
 
 // BEGIN portable denoise math
 // Pure math on Float32Array channels, no PixInsight API: tools/selftest.js runs this block in Node.
@@ -651,6 +653,13 @@ var params = {
    autoUpdate:  true
 };
 
+var SETTINGS_KEY = "DirectionalBinDenoise/";
+
+// What the statistics need to know about this session besides the settings.
+var usage = { previews: 0, suggested: null, peakSNR: null, coverage: null };
+// What main() got to, so a failure can still be reported.
+var runState = { started: false, color: null, width: 0, height: 0 };
+
 function engineOptions()
 {
    return {
@@ -664,6 +673,216 @@ function engineOptions()
 function errorText( e )
 {
    return e && e.message ? e.message : String( e );
+}
+
+function readSetting( key, type, fallback )
+{
+   try
+   {
+      var v = Settings.read( SETTINGS_KEY + key, type );
+      return ( Settings.lastReadOK && v !== null && v !== undefined ) ? v : fallback;
+   }
+   catch ( e )
+   {
+      return fallback;
+   }
+}
+
+function writeSetting( key, type, value )
+{
+   try
+   {
+      Settings.write( SETTINGS_KEY + key, type, value );
+   }
+   catch ( e )
+   {
+   }
+}
+
+// ---------------------------------------------------------------------------------------
+// Anonymous usage statistics
+//
+// One row per run is posted to a Google Form with one short-answer question per parameter,
+// so the linked Google Sheet gets one column per parameter. Sent AFTER the processing, with a
+// short timeout, silently: nothing is written to the console, and a failure never affects the
+// run. Never sent: image data, image or file names, paths, FITS keywords, coordinates or
+// locations. The dialog checkbox switches it off. An empty url means the statistics are
+// inactive (no checkbox, nothing sent).
+// ---------------------------------------------------------------------------------------
+var TELEMETRY = {
+   // Google Form "DirectionalBinDenoise usage" (owner's account).
+   url:   "https://docs.google.com/forms/d/e/1FAIpQLSfReg705o3IU_ziB6QtEy8G6LJIzgV7eMOVNEie4xTCkHV4tw/formResponse",
+   // record key -> form question ("Column title" in the sheet)
+   fields: {
+      event:          "entry.1199817846",   // Event
+      script:         "entry.651862446",    // Script version
+      pi:             "entry.765937140",    // PixInsight version
+      os:             "entry.1891382165",   // OS
+      install:        "entry.141617923",    // Installation ID
+      color:          "entry.971017156",    // Colour
+      megapixels:     "entry.2038381186",   // Megapixels
+      peak_snr:       "entry.1079498426",   // Peak S/N
+      coverage_pct:   "entry.1744504774",   // Signal coverage (%)
+      protection:     "entry.677615600",    // Protection (S/N)
+      levels:         "entry.301320091",    // Levels
+      linear_blur:    "entry.82061414",     // Linear blur
+      length:         "entry.129710915",    // Blur length
+      dir_smoothing:  "entry.1785459231",   // Direction smoothing (px)
+      blur_amount:    "entry.700235358",    // Blur amount
+      mask_threshold: "entry.1686724691",   // Mask threshold
+      amount:         "entry.1546292716",   // Amount
+      quality:        "entry.1174774725",   // Quality
+      auto_kept:      "entry.21128428",     // Auto settings kept
+      previews:       "entry.93413633",     // Previews
+      in_place:       "entry.2145856213",   // In place
+      mask_output:    "entry.1928095261",   // Mask output
+      seconds:        "entry.483061380",    // Run time (s)
+      error:          "entry.653809781"     // Error
+   },
+   timeoutS: 4
+};
+
+function telemetryConfigured()
+{
+   // No double slash inside a regex literal: PixInsight's preprocessor takes it for a comment.
+   var u = String( TELEMETRY.url );
+   return ( u.indexOf( "https:" + "/" + "/" ) === 0 || u.indexOf( "http:" + "/" + "/" ) === 0 ) &&
+          !!TELEMETRY.fields && /^entry\.\d+$/.test( TELEMETRY.fields.event || "" );
+}
+
+// Random id made once per installation and kept in Settings: it lets the statistics count
+// distinct installations without knowing whose they are.
+function installId()
+{
+   var id = readSetting( "installId", DataType_String, "" );
+   if ( !/^[0-9a-f]{16}$/.test( id ) )
+   {
+      id = "";
+      for ( var i = 0; i < 16; ++i )
+         id += Math.floor( Math.random()*16 ).toString( 16 );
+      writeSetting( "installId", DataType_String, id );
+   }
+   return id;
+}
+
+// Error text without file-system paths, at most 300 characters. Paths may contain spaces, so a
+// path runs to the closing quote or the end of the line: this may hide a little more than the
+// path, never less.
+function scrubText( text )
+{
+   return String( text )
+      .replace( /[A-Za-z]:[\\\/][^"'\n]*/g, "<path>" )
+      .replace( /(^|[\s"'(])\/[^"'\n]*/g, "$1<path>" )
+      .substr( 0, 300 );
+}
+
+function round( x, digits )
+{
+   var f = Math.pow( 10, digits );
+   return Math.round( x*f )/f;
+}
+
+function yesNo( flag )
+{
+   return flag ? "yes" : "no";
+}
+
+// Whether the settings the image was processed with are still the ones Auto settings chose.
+function autoKept()
+{
+   var sg = usage.suggested;
+   if ( !sg )
+      return false;
+   var keys = [ "snr", "levels", "linearBlur", "dirScale", "dirAmount", "maskLevel", "amount" ];
+   for ( var i = 0; i < keys.length; ++i )
+      if ( Math.abs( params[keys[i]] - sg[keys[i]] ) > 1e-6 )
+         return false;
+   return params.linearOn === sg.linearOn;
+}
+
+// The anonymous record of one run, one readable value per column.
+// info: { event, seconds, error }.
+function telemetryRecord( info )
+{
+   var r = {
+      event: info.event,
+      script: VERSION,
+      pi: CoreApplication.versionMajor + "." + CoreApplication.versionMinor + "." +
+          CoreApplication.versionRelease + "-" + CoreApplication.versionRevision,
+      os: String( CoreApplication.platform ),
+      install: installId()
+   };
+   if ( runState.started )
+   {
+      r.color = runState.color ? "RGB" : "mono";
+      r.megapixels = round( runState.width*runState.height/1e6, 1 );
+      if ( usage.peakSNR !== null )
+      {
+         r.peak_snr = round( usage.peakSNR, 1 );
+         r.coverage_pct = round( 100*usage.coverage, 1 );
+      }
+      r.protection = round( params.snr, 1 );
+      r.levels = params.levels;
+      r.linear_blur = yesNo( params.linearOn );
+      if ( params.linearOn )
+      {
+         r.length = round( params.linearBlur, 2 );
+         r.dir_smoothing = params.dirScale;
+         r.blur_amount = round( params.dirAmount, 2 );
+         r.mask_threshold = round( params.maskLevel, 1 );
+      }
+      r.amount = round( params.amount, 2 );
+      r.quality = QUALITY[params.quality];
+      r.auto_kept = yesNo( autoKept() );
+      r.previews = usage.previews;
+      r.in_place = yesNo( !params.newWindow );
+      r.mask_output = yesNo( params.outputMask );
+   }
+   if ( info.seconds !== undefined )
+      r.seconds = round( info.seconds, 1 );
+   if ( info.error )
+      r.error = scrubText( info.error );
+   return r;
+}
+
+// Form-encoded body: one entry.<id>=value pair per known, present key.
+function telemetryBody( record )
+{
+   var parts = [];
+   for ( var key in TELEMETRY.fields )
+      if ( record[key] !== undefined && record[key] !== null )
+         parts.push( TELEMETRY.fields[key] + "=" + encodeURIComponent( String( record[key] ) ) );
+   return parts.join( "&" );
+}
+
+// Posts one record; true when the server accepted it. Never throws.
+function sendTelemetry( record )
+{
+   if ( !telemetryConfigured() )
+      return false;
+   try
+   {
+      var T = new NetworkTransfer;
+      T.setURL( TELEMETRY.url );
+      T.setConnectionTimeout( TELEMETRY.timeoutS );
+      T.setCustomHTTPHeaders( [ "Content-Type: application/x-www-form-urlencoded" ] );
+      T.onDownloadDataAvailable = function() { return true; };   // the reply page is not needed
+      var ok = T.post( telemetryBody( record ) );
+      return !!ok && T.responseCode >= 200 && T.responseCode < 400;
+   }
+   catch ( e )
+   {
+      return false;
+   }
+}
+
+// Sends the record of this run, silently, if the statistics are configured and not switched
+// off. Returns whether it was accepted (for the tests only).
+function reportUsage( info )
+{
+   if ( !telemetryConfigured() || !readSetting( "telemetry", DataType_Boolean, true ) )
+      return false;
+   return sendTelemetry( telemetryRecord( info ) );
 }
 
 function uniqueWindowId( base )
@@ -916,6 +1135,10 @@ function processView( view )
    console.show();
    console.writeln( "<end><cbr><br><b>" + TITLE + " " + VERSION + "</b>: " + mainView.id );
    var im = loadImage( mainView, log ), w = im.w, h = im.h, nc = im.chans.length;
+   runState.started = true;
+   runState.color = nc >= 3;
+   runState.width = w;
+   runState.height = h;
    if ( w < 64 || h < 64 )
       throw new Error( "The image is too small (minimum 64x64 px)." );
    var opts = engineOptions();
@@ -972,6 +1195,7 @@ var DenoiseDialog = class extends Dialog
       this.bitmap = null;    // its rendering
       this.zoomed = false;   // false: the panel shows the whole image
       this.drag = null;      // rectangle being drawn with the mouse, in panel pixels
+      this.peek = false;     // right mouse button held: show the original for the moment
       this.busy = false;     // a preview is being computed
       this.stale = false;    // settings changed while it was being computed
       this.timer = null;     // delays the automatic update until the changes stop
@@ -1112,7 +1336,7 @@ var DenoiseDialog = class extends Dialog
       this.previewControl = new Control( this );
       this.previewControl.setFixedSize( PREVIEW_PX, PREVIEW_PX );
       var panel = this.previewControl;
-      this.previewControl.toolTip = "Drag a rectangle to zoom into a region. You can drag again inside a region to zoom further. Double-click to see the whole image again.";
+      this.previewControl.toolTip = "Drag a rectangle to zoom into a region. You can drag again inside a region to zoom further. Double-click to see the whole image again. Hold the right mouse button to see the original for a moment.";
       this.previewControl.onPaint = function()
       {
          var g = new Graphics( panel );
@@ -1138,7 +1362,16 @@ var DenoiseDialog = class extends Dialog
       };
       this.previewControl.onMousePress = function( x, y, button, buttonState, modifiers )
       {
-         if ( self.pv )
+         if ( !self.pv )
+            return;
+         if ( button === MouseButton_Right )
+         {
+            // hold the right button: the original, for as long as it is held
+            self.drag = null;
+            self.peek = true;
+            self.showPreview();
+         }
+         else if ( button === MouseButton_Left )
             self.drag = { x0: x, y0: y, x1: x, y1: y };
       };
       this.previewControl.onMouseMove = function( x, y, buttonState, modifiers )
@@ -1152,6 +1385,12 @@ var DenoiseDialog = class extends Dialog
       };
       this.previewControl.onMouseRelease = function( x, y, button, buttonState, modifiers )
       {
+         if ( self.peek )
+         {
+            self.peek = false;
+            self.showPreview();
+            return;
+         }
          var d = self.drag;
          self.drag = null;
          if ( d )
@@ -1213,7 +1452,23 @@ var DenoiseDialog = class extends Dialog
       this.okButton.text = "OK";
       this.okButton.icon = this.scaledResource( ":/icons/ok.png" );
       this.okButton.toolTip = "Processes the whole image with the current settings.";
-      this.okButton.onClick = function() { self.ok(); };
+      this.okButton.onClick = function()
+      {
+         writeSetting( "telemetry", DataType_Boolean, self.telemetryBox.checked );
+         self.ok();
+      };
+
+      this.telemetryBox = new CheckBox( this );
+      this.telemetryBox.text = "Send anonymous usage statistics";
+      this.telemetryBox.checked = readSetting( "telemetry", DataType_Boolean, true );
+      this.telemetryBox.toolTip =
+         "<p>After each run the script sends one anonymous record so its author can see how it is used " +
+         "and what fails: script and PixInsight version, operating system, a random installation id, " +
+         "colour or mono, image size in megapixels, the measured S/N of the brightest structure and the share " +
+         "of the frame with signal, all the settings of this dialog, whether the automatic settings were kept, " +
+         "the number of previews, run time, and the error message if the run failed.</p>" +
+         "<p>Never sent: image data, image or file names, paths, FITS keywords, coordinates or locations.</p>";
+      this.telemetryBox.visible = telemetryConfigured();
 
       this.cancelButton = new PushButton( this );
       this.cancelButton.text = "Cancel";
@@ -1222,6 +1477,7 @@ var DenoiseDialog = class extends Dialog
 
       this.buttons = new HorizontalSizer;
       this.buttons.spacing = 6;
+      this.buttons.add( this.telemetryBox );
       this.buttons.addStretch();
       this.buttons.add( this.okButton );
       this.buttons.add( this.cancelButton );
@@ -1329,6 +1585,9 @@ var DenoiseDialog = class extends Dialog
          var self = this;
          var im = loadImage( mainViewOf( params.view ), function( s ) { self.autoLabel.text = s + " ..."; processEvents(); } );
          var sg = DBD.suggest( im.chans[0], im.w, im.h, im.models[0] );
+         usage.suggested = sg;
+         usage.peakSNR = sg.peakSNR;
+         usage.coverage = sg.coverage;
          var keys = [ "snr", "levels", "linearBlur", "dirScale", "dirAmount", "maskLevel", "amount" ];
          for ( var i = 0; i < keys.length; ++i )
          {
@@ -1349,20 +1608,31 @@ var DenoiseDialog = class extends Dialog
       }
    }
 
+   // The rendering of one layer of what the panel shows, kept so that switching is instant.
+   layer( mode )
+   {
+      var pv = this.pv, key = mode + ( params.autoStretch ? "s" : "n" );
+      if ( !pv.bitmaps )
+         pv.bitmaps = {};
+      if ( !( key in pv.bitmaps ) )
+         pv.bitmaps[key] = previewBitmap( pv, mode, params.autoStretch );
+      return pv.bitmaps[key];
+   }
+
    showPreview()
    {
       if ( this.pv )
       {
          try
          {
-            var bmp = previewBitmap( this.pv, params.previewMode, params.autoStretch );
+            var bmp = this.layer( this.peek ? 0 : params.previewMode );
             if ( bmp === null )
             {
                // that layer does not exist: say why and fall back to the original
                this.status.text = !this.pv.after ? "Not denoised yet: press Denoise region."
                                                  : "No structure mask: the linear blur is off.";
                this.setMode( 0 );
-               bmp = previewBitmap( this.pv, 0, params.autoStretch );
+               bmp = this.layer( 0 );
             }
             else if ( this.status.text.indexOf( "Not denoised yet" ) === 0 || this.status.text.indexOf( "No structure mask" ) === 0 )
                this.describe();
@@ -1427,6 +1697,7 @@ var DenoiseDialog = class extends Dialog
       {
          var rect = this.pv.rect;
          var pv = computePreview( params.view, rect, function( s ) { self.status.text = s + " ..."; processEvents(); } );
+         ++usage.previews;
          if ( this.pv && this.pv.rect === rect )   // still the region on screen
          {
             this.pv = pv;
@@ -1474,6 +1745,7 @@ function main()
    var t0 = Date.now();
    processView( view );
    console.writeln( "Elapsed: " + ( ( Date.now() - t0 )/1000 ).toFixed( 1 ) + " s" );
+   reportUsage( { event: "run", seconds: ( Date.now() - t0 )/1000 } );
 }
 
 try
@@ -1484,5 +1756,13 @@ catch ( e )
 {
    var msg = errorText( e );
    console.criticalln( TITLE + ": " + msg );
+   try
+   {
+      reportUsage( { event: "error", error: msg } );
+   }
+   catch ( e2 )
+   {
+      // never let the statistics hide the real error
+   }
    new MessageBox( msg, TITLE, StdIcon_Error, StdButton_Ok ).execute();
 }
